@@ -1,0 +1,69 @@
+name: Windows Release
+
+on:
+  push:
+    tags: ['v*']
+
+# Publishing uses contents write access. Signing uses OIDC and the attestations API.
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Run the same checks as CI before building the release binary.
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package ZIP and write SHA-256 checksums
+        shell: pwsh
+        run: |
+          $exe = 'target/release/mask_tool.exe'
+          $zip = 'mask_tool-windows-x64.zip'
+          $requiredFiles = @($exe, 'README.md', 'LICENSE', 'THIRD_PARTY_LICENSES.txt')
+
+          # Fail before packaging if a required file is missing.
+          foreach ($path in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing required release file: $path"
+            }
+          }
+
+          Compress-Archive -LiteralPath $requiredFiles -DestinationPath $zip
+
+          # Use basenames so the EXE checksum can be checked after extraction.
+          $checksums = foreach ($path in @($zip, $exe)) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+            '{0}  {1}' -f $hash, (Split-Path -Leaf $path)
+          }
+          $checksums | Set-Content -LiteralPath 'SHA256SUMS.txt' -Encoding ascii
+
+      # Publish only after both the ZIP and the executable have provenance.
+      - name: Attest ZIP and executable
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            mask_tool-windows-x64.zip
+            target/release/mask_tool.exe
+
+      - name: Attach assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            mask_tool-windows-x64.zip
+            SHA256SUMS.txt
